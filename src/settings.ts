@@ -1,6 +1,15 @@
-import {App, normalizePath, PluginSettingTab, sanitizeHTMLToDom, Setting} from "obsidian";
+import {App, Modal, normalizePath, PluginSettingTab, sanitizeHTMLToDom, Setting, setIcon, TAbstractFile, TFolder, Vault} from "obsidian";
 import {groupNameForPath} from "./utils/BookmarksCorePluginSignature";
 import CustomSortPlugin from "./main";
+import {
+    removeSeparatorPath,
+    SeparatorPlacement,
+    separatorFolderRows,
+    setSeparatorFolderPlacement,
+    topLevelFolderPaths
+} from "./settings-separator-paths";
+
+export type FileExplorerSeparatorStyle = 'solid' | 'gradient-fade' | 'gradient-center'
 
 export interface CustomSortPluginSettings {
     additionalSortspecFile: string
@@ -14,6 +23,11 @@ export interface CustomSortPluginSettings {
     bookmarksContextMenus: boolean
     bookmarksGroupToConsumeAsOrderingReference: string
     delayForInitialApplication: number // miliseconds
+    fileExplorerSeparatorsEnabled: boolean
+    fileExplorerSeparatorPaths: string
+    fileExplorerSeparatorBeforePaths: string
+    fileExplorerSeparatorStyle: FileExplorerSeparatorStyle
+    fileExplorerSeparatorSolidColor: string
 }
 
 const MILIS = 1000
@@ -33,7 +47,12 @@ export const DEFAULT_SETTINGS: CustomSortPluginSettings = {
     automaticBookmarksIntegration: false,
     bookmarksContextMenus: false,
     bookmarksGroupToConsumeAsOrderingReference: 'sortspec',
-    delayForInitialApplication: DEFAULT_DELAY
+    delayForInitialApplication: DEFAULT_DELAY,
+    fileExplorerSeparatorsEnabled: false,
+    fileExplorerSeparatorPaths: '',
+    fileExplorerSeparatorBeforePaths: '',
+    fileExplorerSeparatorStyle: 'gradient-center',
+    fileExplorerSeparatorSolidColor: 'var(--tab-outline-color)'
 }
 
 // On API 1.2.x+ enable the bookmarks integration by default
@@ -44,6 +63,157 @@ export const DEFAULT_SETTING_FOR_1_2_0_UP: Partial<CustomSortPluginSettings> = {
 
 const pathToFlatString = (path: string): string => {
     return path.replace(/\//g,'_').replace(/\\/g, '_')
+}
+
+class FileExplorerSeparatorFoldersModal extends Modal {
+    private afterPaths: string
+    private beforePaths: string
+
+    constructor(
+        app: App,
+        initialAfterPaths: string,
+        initialBeforePaths: string,
+        private savePaths: (afterPaths: string, beforePaths: string) => Promise<void>,
+        private onSave: () => void
+    ) {
+        super(app)
+        this.afterPaths = initialAfterPaths
+        this.beforePaths = initialBeforePaths
+    }
+
+    onOpen(): void {
+        this.titleEl.setText('Separator folders')
+        this.render()
+    }
+
+    render(): void {
+        this.contentEl.empty()
+
+        const allFolderPaths: string[] = []
+        Vault.recurseChildren(this.app.vault.getRoot(), (file: TAbstractFile) => {
+            if (file instanceof TFolder && file.path) {
+                allFolderPaths.push(file.path)
+            }
+        })
+        const existingFolderPaths = new Set(allFolderPaths)
+        const selectedPaths = separatorFolderRows(this.afterPaths, this.beforePaths, existingFolderPaths)
+
+        const listEl = this.contentEl.createDiv('setting-font-list')
+        if (selectedPaths.length === 0) {
+            new Setting(listEl)
+                .setName('No separators configured')
+                .setDesc('Add a top-level folder below.')
+        } else {
+            selectedPaths.forEach(separatorPath => {
+                const itemEl = listEl.createDiv('mobile-option-setting-item')
+                itemEl.createSpan({
+                    cls: 'mobile-option-setting-item-name',
+                    text: separatorPath.path
+                })
+
+                const placementEl = itemEl.createEl('select', {
+                    cls: 'dropdown mobile-option-setting-item-option-icon'
+                })
+                this.addPlacementOption(placementEl, 'before', 'Before')
+                this.addPlacementOption(placementEl, 'after', 'After')
+                this.addPlacementOption(placementEl, 'both', 'Before & after')
+                placementEl.value = separatorPath.placement
+                placementEl.onchange = () => {
+                    const paths = setSeparatorFolderPlacement(
+                        this.afterPaths,
+                        this.beforePaths,
+                        separatorPath.path,
+                        placementEl.value as SeparatorPlacement
+                    )
+                    this.afterPaths = paths.after
+                    this.beforePaths = paths.before
+                    this.render()
+                }
+
+                const removeEl = itemEl.createDiv({
+                    cls: 'clickable-icon mobile-option-setting-item-option-icon',
+                    attr: {'aria-label': 'Remove separator'}
+                })
+                setIcon(removeEl, 'x')
+                removeEl.onClickEvent(() => {
+                    this.afterPaths = removeSeparatorPath(this.afterPaths, separatorPath.path)
+                    this.beforePaths = removeSeparatorPath(this.beforePaths, separatorPath.path)
+                    this.render()
+                })
+
+                if (separatorPath.missing) {
+                    itemEl.addClass('custom-sort-separator-path-missing')
+                    itemEl.createSpan({
+                        cls: 'mobile-option-setting-item-option-icon',
+                        text: 'Missing'
+                    })
+                }
+            })
+        }
+
+        const selectedPathValues = new Set(selectedPaths.map(path => path.path))
+        const folderOptions = topLevelFolderPaths(allFolderPaths)
+            .filter(path => !selectedPathValues.has(path))
+        let pathToAdd = folderOptions[0] ?? ''
+        let placementToAdd: SeparatorPlacement = 'after'
+
+        new Setting(this.contentEl)
+            .setName('Folder')
+            .addDropdown(dropdown => {
+                folderOptions.forEach(path => dropdown.addOption(path, path))
+                dropdown.setValue(pathToAdd)
+                dropdown.onChange(value => {
+                    pathToAdd = value
+                })
+            })
+            .addDropdown(dropdown => dropdown
+                .addOption('before', 'Before')
+                .addOption('after', 'After')
+                .addOption('both', 'Before & after')
+                .setValue(placementToAdd)
+                .onChange(value => {
+                    placementToAdd = value as SeparatorPlacement
+                }))
+            .addButton(button => button
+                .setButtonText('Add')
+                .setDisabled(!pathToAdd)
+                .onClick(() => {
+                    if (!pathToAdd) return
+                    const paths = setSeparatorFolderPlacement(
+                        this.afterPaths,
+                        this.beforePaths,
+                        pathToAdd,
+                        placementToAdd
+                    )
+                    this.afterPaths = paths.after
+                    this.beforePaths = paths.before
+                    this.render()
+                }))
+
+        const buttonContainerEl = this.contentEl.createDiv('modal-button-container')
+        const saveButtonEl = buttonContainerEl.createEl('button', {
+            cls: 'mod-cta',
+            text: 'Save'
+        })
+        saveButtonEl.onClickEvent(async () => {
+            await this.savePaths(this.afterPaths, this.beforePaths)
+            this.onSave()
+            this.close()
+        })
+        const cancelButtonEl = buttonContainerEl.createEl('button', {
+            cls: 'mod-cancel',
+            text: 'Cancel'
+        })
+        cancelButtonEl.onClickEvent(() => this.close())
+    }
+
+    onClose(): void {
+        this.contentEl.empty()
+    }
+
+    addPlacementOption(selectEl: HTMLSelectElement, value: SeparatorPlacement, text: string) {
+        selectEl.createEl('option', {value, text})
+    }
 }
 
 export class CustomSortSettingTab extends PluginSettingTab {
@@ -188,6 +358,64 @@ export class CustomSortSettingTab extends PluginSettingTab {
                     this.plugin.settings.customSortContextSubmenu = value;
                     await this.plugin.saveSettings();
                 }));
+
+        containerEl.createEl('h2', {text: 'File Explorer separators'});
+
+        new Setting(containerEl)
+            .setName('Enable File Explorer separators')
+            .setDesc('Shows separators below configured File Explorer items while custom sorting is enabled.')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.fileExplorerSeparatorsEnabled)
+                .onChange(async (value) => {
+                    this.plugin.settings.fileExplorerSeparatorsEnabled = value;
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(containerEl)
+            .setName('Separator folders')
+            .setDesc('Manage top-level folders that show separators above, below, or both in the File Explorer.')
+            .addButton(button => button
+                .setButtonText('Manage')
+                .onClick(() => {
+                    new FileExplorerSeparatorFoldersModal(
+                        this.app,
+                        this.plugin.settings.fileExplorerSeparatorPaths,
+                        this.plugin.settings.fileExplorerSeparatorBeforePaths,
+                        async (afterPaths, beforePaths) => {
+                            this.plugin.settings.fileExplorerSeparatorPaths = afterPaths
+                            this.plugin.settings.fileExplorerSeparatorBeforePaths = beforePaths
+                            await this.plugin.saveSettings()
+                        },
+                        () => this.display()
+                    ).open()
+                }));
+
+        new Setting(containerEl)
+            .setName('Separator style')
+            .setDesc('Choose the separator background style.')
+            .addDropdown(dropdown => dropdown
+                .addOption('solid', 'Solid line')
+                .addOption('gradient-fade', 'Accent fade')
+                .addOption('gradient-center', 'Accent center')
+                .setValue(this.plugin.settings.fileExplorerSeparatorStyle)
+                .onChange(async (value: FileExplorerSeparatorStyle) => {
+                    this.plugin.settings.fileExplorerSeparatorStyle = value;
+                    await this.plugin.saveSettings();
+                    this.display()
+                }));
+
+        if (this.plugin.settings.fileExplorerSeparatorStyle === 'solid') {
+            new Setting(containerEl)
+                .setName('Solid line color')
+                .setDesc('CSS color for the solid separator, e.g. var(--tab-outline-color) or #3baba260.')
+                .addText(text => text
+                    .setPlaceholder('var(--tab-outline-color)')
+                    .setValue(this.plugin.settings.fileExplorerSeparatorSolidColor)
+                    .onChange(async (value) => {
+                        this.plugin.settings.fileExplorerSeparatorSolidColor = value.trim() || DEFAULT_SETTINGS.fileExplorerSeparatorSolidColor;
+                        await this.plugin.saveSettings();
+                    }));
+        }
 
         containerEl.createEl('h2', {text: 'Bookmarks integration'});
         const bookmarksIntegrationDescription: DocumentFragment = sanitizeHTMLToDom(

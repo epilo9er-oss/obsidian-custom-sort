@@ -68,6 +68,12 @@ import {CustomSortPluginAPI} from "./custom-sort-plugin";
 
 const PLUGIN_ID = 'custom-sort' // same as in manifest.json
 
+const BODY_CUSTOM_SORT_ATTR = 'data-custom-sort'
+const BODY_CUSTOM_SORT_ENABLED = 'enabled'
+const BODY_CUSTOM_SORT_DISABLED = 'disabled'
+
+const FILE_EXPLORER_SEPARATOR_STYLE_ID = 'custom-sort-file-explorer-separators'
+
 const SORTSPEC_FILE_NAME: string = 'sortspec.md'
 const SORTINGSPEC_YAML_KEY: string = 'sorting-spec'
 
@@ -102,6 +108,81 @@ export default class CustomSortPlugin
 	customSortAppliedAtLeastOnce: boolean = false
 
 	uninstallerOfFileExplorerPatch: MonkeyAroundUninstaller|undefined = undefined
+
+	updateBodyCustomSortAttribute() {
+		document.body.setAttribute(
+			BODY_CUSTOM_SORT_ATTR,
+			this.settings.suspended ? BODY_CUSTOM_SORT_DISABLED : BODY_CUSTOM_SORT_ENABLED
+		)
+	}
+
+	updateFileExplorerSeparatorStyle() {
+		const existingStyle = document.getElementById(FILE_EXPLORER_SEPARATOR_STYLE_ID)
+		const afterPaths = this.separatorPathLines(this.settings.fileExplorerSeparatorPaths)
+		const beforePaths = this.separatorPathLines(this.settings.fileExplorerSeparatorBeforePaths)
+
+		if (!this.settings.fileExplorerSeparatorsEnabled || (afterPaths.length === 0 && beforePaths.length === 0)) {
+			existingStyle?.remove()
+			return
+		}
+
+		let background = `linear-gradient(
+    to right,
+    transparent 0%,
+    transparent 10%,
+    color-mix(in srgb, var(--color-accent) 50%, transparent),
+    transparent 90%,
+    transparent 100%
+  )`
+		if (this.settings.fileExplorerSeparatorStyle === 'solid') {
+			background = this.cssBackgroundValue(this.settings.fileExplorerSeparatorSolidColor || 'var(--tab-outline-color)')
+		} else if (this.settings.fileExplorerSeparatorStyle === 'gradient-fade') {
+			background = `linear-gradient(
+    to right,
+    color-mix(in srgb, var(--color-accent) 50%, transparent),
+    transparent
+  )`
+		}
+		const style = existingStyle ?? document.head.createEl('style', {attr: {id: FILE_EXPLORER_SEPARATOR_STYLE_ID}})
+
+		style.textContent = [
+			this.fileExplorerSeparatorRule(beforePaths, 'before', background),
+			this.fileExplorerSeparatorRule(afterPaths, 'after', background)
+		].filter(rule => rule).join('\n\n')
+	}
+
+	separatorPathLines(value: string): string[] {
+		return value.split('\n').map(path => path.trim()).filter(path => path)
+	}
+
+	fileExplorerSeparatorRule(paths: string[], position: 'before' | 'after', background: string): string {
+		if (paths.length === 0) return ''
+		const selectors = paths
+			.map(path => `[data-path='${this.cssAttributeValue(path)}']`)
+			.join(',\n      ')
+
+		return `body[${BODY_CUSTOM_SORT_ATTR}="${BODY_CUSTOM_SORT_ENABLED}"] .nav-files-container
+  [class*='nav-']:has(
+    :is(
+      ${selectors}
+    )
+  )::${position} {
+  content: '';
+  display: block;
+  height: 1px;
+  width: calc(100% + 32px);
+  background: ${background};
+  margin: 6px 0 6px -12px;
+}`
+	}
+
+	cssAttributeValue(value: string): string {
+		return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r|\n/g, '')
+	}
+
+	cssBackgroundValue(value: string): string {
+		return value.replace(/[;{}\r\n]/g, '').trim() || 'var(--tab-outline-color)'
+	}
 
 	showNotice(message: string, timeout?: number) {
 		if (this.settings.notificationsEnabled || (Platform.isMobile && this.settings.mobileNotificationsEnabled)) {
@@ -336,12 +417,16 @@ export default class CustomSortPlugin
 		}
 
 		this.updateStatusBar();
+		this.updateBodyCustomSortAttribute();
+		this.updateFileExplorerSeparatorStyle();
 	}
 
 	async onload() {
 		console.log(`loading ${PLUGIN_ID} v${this.manifest.version}`);
 
 		await this.loadSettings();
+		this.updateBodyCustomSortAttribute();
+		this.updateFileExplorerSeparatorStyle();
 
 		// This adds a status bar item to the bottom of the app. Does not work on mobile apps.
 		if (this.settings.statusBarEntryEnabled) {
@@ -683,6 +768,8 @@ export default class CustomSortPlugin
 	}
 
 	onunload() {
+		document.body.setAttribute(BODY_CUSTOM_SORT_ATTR, BODY_CUSTOM_SORT_DISABLED)
+		document.getElementById(FILE_EXPLORER_SEPARATOR_STYLE_ID)?.remove()
 	}
 
 	onUserEnable() {
@@ -702,10 +789,16 @@ export default class CustomSortPlugin
 		if (isFreshInstall) {
 			this.settings = Object.assign(this.settings, DEFAULT_SETTING_FOR_1_2_0_UP)
 		}
+		if ((this.settings.fileExplorerSeparatorStyle as string) === 'gradient') {
+			this.settings.fileExplorerSeparatorStyle = 'gradient-center'
+		}
+		this.settings.fileExplorerSeparatorBeforePaths ||= ''
+		this.settings.fileExplorerSeparatorSolidColor ||= DEFAULT_SETTINGS.fileExplorerSeparatorSolidColor
 	}
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+		this.updateFileExplorerSeparatorStyle();
 	}
 
 	isThePluginStillInstalledAndEnabled(): boolean {
@@ -800,4 +893,3 @@ export default class CustomSortPlugin
 		return this.derivedIndexNoteNameForFolderNotes
 	}
 }
-

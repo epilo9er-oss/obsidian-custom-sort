@@ -1,6 +1,7 @@
 import esbuild from "esbuild";
 import process from "process";
 import { builtinModules } from 'node:module';
+import { copyFile, mkdir } from 'node:fs/promises';
 
 const banner =
 `/*
@@ -10,6 +11,14 @@ if you want to view the source, please visit the github repository of this plugi
 `;
 
 const prod = (process.argv[2] === "production");
+
+async function copyPluginAssets() {
+	await mkdir('dist', {recursive: true});
+	await Promise.all([
+		copyFile('manifest.json', 'dist/manifest.json'),
+		copyFile('styles.css', 'dist/styles.css'),
+	]);
+}
 
 const context = await esbuild.context({
 	banner: {
@@ -43,7 +52,9 @@ const context = await esbuild.context({
 
 if (prod) {
 	await context.rebuild();
+	await copyPluginAssets();
 	process.exit(0);
 } else {
+	await copyPluginAssets();
 	await context.watch();
 }
